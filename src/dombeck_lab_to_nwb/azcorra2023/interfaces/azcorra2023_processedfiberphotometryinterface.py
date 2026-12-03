@@ -79,8 +79,9 @@ class Azcorra2023ProcessedFiberPhotometryInterface(BaseTemporalAlignmentInterfac
                     name="Events",
                     description=(
                         "Contains the times when the mouse was moving and the reward, air puff, light, and licking "
-                        "event times. 'Reward' rows are the rewards the mouse consumed (licked within 1 s), tagged "
-                        "long, short or rest; 'RewardAll' rows are every reward delivery, consumed or not."
+                        "event times. 'Reward' rows are the rewards the mouse consumed (licked within 1 s), one row "
+                        "for each reward, tagged long or short, and rest when the mouse was at rest; 'RewardAll' rows "
+                        "are every reward delivery, consumed or not."
                     ),
                 ),
                 WheelEvents=dict(
@@ -319,23 +320,28 @@ class Azcorra2023ProcessedFiberPhotometryInterface(BaseTemporalAlignmentInterfac
 
             events_tags.extend(event_tags)
 
-        reward_events = dict(
-            RewardLong=["long"],
-            RewardShort=["short"],
-            RewardRest=["rest"],
+        # One row for each consumed reward ("Reward"), tagged "long" or "short" by the duration of the delivery, and
+        # "rest" when the mouse was at rest. In the source, RewardLong and RewardShort start one bin before the same
+        # reward in Reward and RewardRest (selectSignals_paper.m), so they are shifted by one bin to match.
+        start_times, end_times = self._get_start_end_times(self._processed_photometry_data["Reward"])
+        reward_tags = dict()
+        for tag, event_name, shift in [
+            ("long", "RewardLong", 1),
+            ("short", "RewardShort", 1),
+            ("rest", "RewardRest", 0),
+        ]:
+            tag_start_times, _ = self._get_start_end_times(self._processed_photometry_data[event_name])
+            tag_start_indices = np.searchsorted(timestamps, tag_start_times) + shift
+            unmatched = ~np.isin(timestamps[tag_start_indices], start_times)
+            if np.any(unmatched):
+                raise ValueError(f"{np.sum(unmatched)} '{event_name}' events do not match a consumed reward.")
+            reward_tags[tag] = timestamps[tag_start_indices]
+        events_start_times.extend(start_times)
+        events_end_times.extend(end_times)
+        events_types.extend(["Reward"] * len(start_times))
+        events_tags.extend(
+            [[tag for tag, tag_times in reward_tags.items() if start_time in tag_times] for start_time in start_times]
         )
-
-        for event_name in reward_events.keys():
-            binary_event_data = self._processed_photometry_data[event_name]
-            start_times, end_times = self._get_start_end_times(binary_event_data)
-            if not len(start_times):
-                continue
-            events_start_times.extend(start_times)
-            events_end_times.extend(end_times)
-            events_types.extend(["Reward"] * len(start_times))
-
-            event_tag = reward_events[event_name]
-            events_tags.extend([event_tag] * len(start_times))
 
         # Every reward delivery, including the rewards the mouse did not lick for (selectSignals_paper.m)
         start_times, end_times = self._get_start_end_times(self._processed_photometry_data["RewardAll"])
